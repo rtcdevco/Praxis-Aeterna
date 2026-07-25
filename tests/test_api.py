@@ -162,6 +162,128 @@ def test_route_utterance_no_match(client):
     assert response.json() == {"matched_skill": None}
 
 
+def test_route_utterance_with_explicit_session_id_is_isolated(client):
+    response = client.post(
+        "/api/skills/route",
+        json={"utterance": "add a task", "session_id": "session-a"},
+    )
+    assert response.json() == {"matched_skill": "productivity"}
+
+    scoped_metrics = client.get("/api/metrics", params={"session_id": "session-a"}).json()
+    assert scoped_metrics["active_skill"] == "productivity"
+
+    default_metrics = client.get("/api/metrics").json()
+    assert default_metrics["active_skill"] is None
+
+
+def test_route_utterance_explicit_default_session_id_matches_omitted(client):
+    response = client.post(
+        "/api/skills/route",
+        json={"utterance": "add a task", "session_id": "default"},
+    )
+    assert response.json() == {"matched_skill": "productivity"}
+
+    metrics = client.get("/api/metrics", params={"session_id": "default"}).json()
+    assert metrics["active_skill"] == "productivity"
+
+    omitted_metrics = client.get("/api/metrics").json()
+    assert omitted_metrics["active_skill"] == "productivity"
+
+
+def test_voice_command_with_explicit_session_id_is_isolated(client, monkeypatch):
+    import sys
+    import types
+
+    class FakeSegment:
+        text = "add a task"
+        words = []
+
+    class FakeInfo:
+        language = "en"
+
+    class FakeWhisperModel:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def transcribe(self, path, language=None, vad_filter=True, word_timestamps=True):
+            return [FakeSegment()], FakeInfo()
+
+    fake_module = types.ModuleType("faster_whisper")
+    fake_module.WhisperModel = FakeWhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_module)
+
+    from voice.stt_engine import STTEngine
+
+    client.app.state.voice.stt = STTEngine()
+
+    response = client.post(
+        "/api/voice/command",
+        params={"session_id": "session-b"},
+        files={"file": ("clip.wav", b"not-real-audio", "audio/wav")},
+    )
+    assert response.status_code == 200
+    assert response.json()["matched_skill"] == "productivity"
+
+    scoped_metrics = client.get("/api/metrics", params={"session_id": "session-b"}).json()
+    assert scoped_metrics["active_skill"] == "productivity"
+
+    default_metrics = client.get("/api/metrics").json()
+    assert default_metrics["active_skill"] is None
+
+
+def test_voice_listen_with_explicit_session_id_is_isolated(client, monkeypatch):
+    import sys
+    import types
+
+    class FakeSegment:
+        text = "add a task"
+        words = []
+
+    class FakeInfo:
+        language = "en"
+
+    class FakeWhisperModel:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def transcribe(self, path, language=None, vad_filter=True, word_timestamps=True):
+            return [FakeSegment()], FakeInfo()
+
+    fake_module = types.ModuleType("faster_whisper")
+    fake_module.WhisperModel = FakeWhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_module)
+
+    from voice.stt_engine import STTEngine
+
+    class FakeCapture:
+        available = True
+
+        def record(self, duration_seconds):
+            return {"samples": [0.5, -0.5, 0.5], "sample_rate": 16000}
+
+        def is_speech(self, samples):
+            return True
+
+    fake_sf_module = types.ModuleType("soundfile")
+    fake_sf_module.write = lambda path, samples, sample_rate: None
+    monkeypatch.setitem(sys.modules, "soundfile", fake_sf_module)
+
+    client.app.state.voice.stt = STTEngine()
+    client.app.state.voice.capture = FakeCapture()
+
+    response = client.post("/api/voice/listen", params={"session_id": "session-c"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["speech_detected"] is True
+    assert body["matched_skill"] == "productivity"
+
+    scoped_metrics = client.get("/api/metrics", params={"session_id": "session-c"}).json()
+    assert scoped_metrics["active_skill"] == "productivity"
+
+    default_metrics = client.get("/api/metrics").json()
+    assert default_metrics["active_skill"] is None
+
+
 def test_save_note_then_appears_in_metrics_and_search(client):
     save_response = client.post(
         "/api/vault/note",
@@ -262,3 +384,84 @@ def test_health_score_repairs_after_declining_trend(client):
 
     audit_after = client.get("/api/audit/log").json()
     assert audit_after == {"entries": []}  # repair doesn't touch the version-audit log
+
+
+def test_save_note_route_accepts_status_project_type(client):
+    response = client.post(
+        "/api/vault/note",
+        json={
+            "content": "Body text.",
+            "folder": "04-knowledge",
+            "title": "Status Note",
+            "status": "archived",
+            "project": "acme",
+            "type": "job",
+        },
+    )
+    assert response.status_code == 200
+    path = response.json()["path"]
+
+    record = client.app.state.vault.scan_vault(force_rescan=True).notes[path]
+    assert record.status == "archived"
+    assert record.project == "acme"
+    assert record.type == "job"
+
+
+def test_append_daily_note_route_appends_without_duplicating_file(client):
+    first = client.post("/api/vault/daily/append", json={"text": "First entry"})
+    assert first.status_code == 200
+
+    second = client.post("/api/vault/daily/append", json={"text": "Second entry"})
+    assert second.status_code == 200
+
+    metrics = client.get("/api/metrics").json()
+    assert metrics["daily_notes"] == 1
+
+    content = client.app.state.vault.get_daily_note().read_text(encoding="utf-8")
+    assert "First entry" in content
+    assert "Second entry" in content
+
+
+def test_vault_index_route_get_creates_and_put_updates(client):
+    get_response = client.get("/api/vault/index")
+    assert get_response.status_code == 200
+    body = get_response.json()
+    assert "content" in body
+    assert "Profile" in body["content"] or "Vault Index" in body["content"]
+
+    put_response = client.put("/api/vault/index", json={"content": "new content"})
+    assert put_response.status_code == 200
+
+    get_again = client.get("/api/vault/index").json()
+    assert get_again["content"] == "new content"
+
+
+def test_active_priorities_routes_add_and_list(client):
+    r1 = client.post("/api/vault/priorities", json={"project": "acme", "text": "Ship the widget"})
+    assert r1.status_code == 200
+
+    r2 = client.post("/api/vault/priorities", json={"project": "globex", "text": "Fix the gadget"})
+    assert r2.status_code == 200
+
+    listing = client.get("/api/vault/priorities").json()
+    assert listing["priorities"] == [
+        {"project": "acme", "text": "Ship the widget"},
+        {"project": "globex", "text": "Fix the gadget"},
+    ]
+
+
+def test_folder_index_route_reflects_saved_notes(client):
+    client.post(
+        "/api/vault/note",
+        json={"content": "Body one.", "folder": "04-knowledge", "title": "Alpha Finding"},
+    )
+    client.post(
+        "/api/vault/note",
+        json={"content": "Body two.", "folder": "04-knowledge", "title": "Beta Finding"},
+    )
+
+    response = client.get("/api/vault/folder-index/04-knowledge")
+    assert response.status_code == 200
+    content = response.json()["content"]
+    assert "Alpha Finding" in content or "alpha-finding" in content
+    assert "Beta Finding" in content or "beta-finding" in content

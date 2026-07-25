@@ -35,8 +35,11 @@ environment to verify, not this sandbox:
 - **`core/`** — skill discovery + manifest generation, a two-phase
   (regex-then-keyword) intent router, a token-budget-aware context assembler,
   and per-session tracking (`session.py` for lifecycle, `context_manager.py`
-  for active-skill/context-package state) — currently backing one implicit
-  "default" session, but the primitives support more.
+  for active-skill/context-package state) — exposed through the API via an
+  optional `session_id` on `/api/skills/route`, `/api/metrics`,
+  `/api/voice/command`, and `/api/voice/listen`. Every route defaults to a
+  single `"default"` session when `session_id` is omitted, so existing
+  single-session callers (including the bundled dashboard) are unaffected.
 - **`vault_connector/`** — reads/writes the `vault/` directory (plain Markdown
   + `[[wikilinks]]`, no database): scanning, saving notes, scored search, a
   wikilink knowledge graph, and daily-note templating.
@@ -153,6 +156,28 @@ Not done: dashboard UI for any of this (metrics graphs, drift alerts, health
 timeline, audit log view) — left out of this pass to avoid dashboard
 structural changes; the data is fully available via the API above if a UI
 gets added later.
+
+## AI Memory Vault extension
+
+`vault_connector/` and `face/routes/vault.py` implement the memory pillar
+against the [AI Memory Vault](https://github.com/nvxcii/ai-memory-vault)
+methodology: notes carry a `status`/`project`/`type` frontmatter schema
+(backward-compatible — existing notes and callers that omit these fields keep
+working exactly as before), daily notes support real append-only writes
+(`POST /api/vault/daily/append`) rather than only create-if-missing, a
+`VAULT-INDEX.md` and `ACTIVE-PRIORITIES.md` live at the vault root (both
+gitignored, same as every other vault content file — personal data, not
+tracked), a `07-jobs/` folder holds recurring-task master notes (via the
+existing `save_note()`, no new data model needed), folder indexes (maps of
+content) are generated on-demand via `GET /api/vault/folder-index/{folder}`
+rather than persisted to disk, and `vault/CLAUDE.md` is a boot-layer file for
+an agent using the vault as memory — distinct from this repository's own
+root `CLAUDE.md` (the development methodology doc).
+
+Not built: an Obsidian-native rename/move API. The spec's rule here is that
+renames should happen in the Obsidian app itself, since nothing in this
+connector rewrites wikilinks on rename — that stays a documented rule in
+`vault/CLAUDE.md`, not an endpoint.
 
 ## Tests
 
