@@ -20,5 +20,8 @@ vault/02-projects/*
 vault/03-clients/*
 vault/04-knowledge/*
 vault/06-archive/*
+vault/07-jobs/*
+vault/VAULT-INDEX.md
+vault/ACTIVE-PRIORITIES.md
 !vault/**/.gitkeep
 !vault/05-templates/
