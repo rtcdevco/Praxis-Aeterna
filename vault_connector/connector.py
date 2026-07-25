@@ -28,6 +28,42 @@ def _slugify(title: str) -> str:
     return _SLUG_RE.sub("-", title.lower()).strip("-") or "untitled"
 
 
+VAULT_INDEX_FILENAME = "VAULT-INDEX.md"
+ACTIVE_PRIORITIES_FILENAME = "ACTIVE-PRIORITIES.md"
+_VAULT_META_FILENAMES = frozenset({VAULT_INDEX_FILENAME, ACTIVE_PRIORITIES_FILENAME})
+
+_VAULT_INDEX_DEFAULT = """# Vault Index
+
+## Profile
+-
+
+## Active Projects
+-
+
+## Contacts
+-
+
+## Preferences
+-
+
+## Rules
+- Frontmatter (title/created/tags/status/type/project) is required on every new note going forward.
+- Wikilinks resolve by filename stem, not frontmatter title.
+- Renames/moves must happen via the Obsidian app itself, not this API.
+- Daily notes are append-only; use append_to_daily_note() rather than editing 01-daily/ files directly.
+"""
+
+_ACTIVE_PRIORITIES_DEFAULT = "# Active Priorities\n"
+
+_PRIORITY_LINE_RE = re.compile(r"^- \[(?P<project>[^\]]*)\]\s*(?P<text>.*)$")
+
+
+@dataclass
+class Priority:
+    project: str
+    text: str
+
+
 @dataclass
 class NoteRecord:
     path: str  # vault-relative, e.g. "04-knowledge/some-note.md"
@@ -35,6 +71,9 @@ class NoteRecord:
     tags: list[str]
     content: str  # body only, frontmatter stripped
     mtime: float
+    status: str = "active"
+    type: str = "note"
+    project: str | None = None
 
 
 @dataclass
@@ -75,6 +114,9 @@ class VaultConnector:
                 tags=list(post.metadata.get("tags") or []),
                 content=post.content,
                 mtime=mtime,
+                status=post.metadata.get("status") or "active",
+                type=post.metadata.get("type") or "note",
+                project=post.metadata.get("project"),
             )
             mtimes[rel] = mtime
 
@@ -87,7 +129,10 @@ class VaultConnector:
         # get_daily_note()/save_note(), not vault content, so they're excluded
         # from the note count / graph rather than permanently inflating both.
         for path in self.vault_root.glob("**/*.md"):
-            if "05-templates" in path.relative_to(self.vault_root).parts:
+            rel_parts = path.relative_to(self.vault_root).parts
+            if "05-templates" in rel_parts:
+                continue
+            if len(rel_parts) == 1 and rel_parts[0] in _VAULT_META_FILENAMES:
                 continue
             yield path
 
@@ -102,9 +147,15 @@ class VaultConnector:
         content: str,
         folder: str,
         title: str,
+        tags: list[str] | None = None,
+        status: str = "active",
+        type: str = "note",
+        project: str | None = None,
         frontmatter_extra: dict | None = None,
     ) -> Path:
-        metadata = build_frontmatter(title=title, extra=frontmatter_extra)
+        metadata = build_frontmatter(
+            title=title, tags=tags, status=status, type=type, project=project, extra=frontmatter_extra,
+        )
         target = self.vault_root / folder / f"{_slugify(title)}.md"
         write_note(target, content, metadata)
         self.scan_vault(force_rescan=True)
@@ -152,7 +203,85 @@ class VaultConnector:
         )
         body = render_template(template_text, date=for_date.isoformat())
 
-        metadata = build_frontmatter(title=for_date.isoformat(), tags=["daily"])
+        metadata = build_frontmatter(title=for_date.isoformat(), tags=["daily"], type="daily")
         write_note(target, body, metadata)
         self.scan_vault(force_rescan=True)
         return target
+
+    def append_to_daily_note(
+        self,
+        text: str,
+        heading: str = "Log",
+        for_date: date | None = None,
+    ) -> Path:
+        target = self.get_daily_note(for_date=for_date)
+        post = read_note(target)
+        lines = post.content.splitlines()
+        heading_line = f"## {heading}"
+        entry = f"- {text}"
+
+        if heading_line not in lines:
+            if lines and lines[-1].strip() != "":
+                lines.append("")
+            lines.append(heading_line)
+            lines.append(entry)
+        else:
+            idx = lines.index(heading_line)
+            insert_at = idx + 1
+            while insert_at < len(lines) and not lines[insert_at].startswith("## "):
+                insert_at += 1
+            while insert_at > idx + 1 and lines[insert_at - 1].strip() == "":
+                insert_at -= 1
+            lines.insert(insert_at, entry)
+
+        new_content = "\n".join(lines) + "\n"
+        write_note(target, new_content, post.metadata)
+        self.scan_vault(force_rescan=True)
+        return target
+
+    def get_vault_index(self) -> str:
+        target = self.vault_root / VAULT_INDEX_FILENAME
+        if not target.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_VAULT_INDEX_DEFAULT, encoding="utf-8")
+        return target.read_text(encoding="utf-8")
+
+    def update_vault_index(self, content: str) -> Path:
+        target = self.vault_root / VAULT_INDEX_FILENAME
+        target.write_text(content, encoding="utf-8")
+        return target
+
+    def get_active_priorities(self) -> list["Priority"]:
+        target = self.vault_root / ACTIVE_PRIORITIES_FILENAME
+        if not target.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_ACTIVE_PRIORITIES_DEFAULT, encoding="utf-8")
+        priorities = []
+        for line in target.read_text(encoding="utf-8").splitlines():
+            match = _PRIORITY_LINE_RE.match(line)
+            if match:
+                priorities.append(Priority(project=match.group("project"), text=match.group("text")))
+        return priorities
+
+    def add_active_priority(self, project: str, text: str) -> Path:
+        target = self.vault_root / ACTIVE_PRIORITIES_FILENAME
+        if not target.is_file():
+            self.get_active_priorities()
+        with target.open("a", encoding="utf-8") as f:
+            f.write(f"- [{project}] {text}\n")
+        return target
+
+    def generate_folder_index(self, folder: str) -> str:
+        index = self.scan_vault()
+        prefix = f"{folder.rstrip('/')}/"
+        records = sorted(
+            (r for path, r in index.notes.items() if path.startswith(prefix)),
+            key=lambda r: r.title.lower(),
+        )
+        lines = [f"# {folder} Index", ""]
+        if not records:
+            lines.append("_No notes yet._")
+        for record in records:
+            tag_str = f" ({', '.join(record.tags)})" if record.tags else ""
+            lines.append(f"- [[{Path(record.path).stem}]] — {record.title}{tag_str}")
+        return "\n".join(lines) + "\n"
