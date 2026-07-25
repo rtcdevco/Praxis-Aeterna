@@ -331,3 +331,99 @@ def test_vault_claude_md_excluded_from_scan_and_search(tmp_path):
 
     results = connector.search_vault("Boot Layer")
     assert results == []
+
+
+def test_dot_directories_excluded_from_scan_and_search(tmp_path):
+    """Regression: a real Obsidian vault has .obsidian/ (plugin data, may
+    include a README.md) and, if "move to trash" is enabled, .trash/ (files
+    the user deleted) — neither must resurface as vault content."""
+    _write_note(tmp_path, ".obsidian/plugins/some-plugin/README.md", "Plugin Readme", [], "docs")
+    _write_note(tmp_path, ".trash/deleted-secret.md", "Deleted Secret", [], "should be gone")
+    connector = VaultConnector(tmp_path)
+    connector.save_note("Real body content.", "04-knowledge", "Real Note")
+
+    index = connector.scan_vault(force_rescan=True)
+    assert index.node_count == 1
+    assert all(".obsidian" not in path and ".trash" not in path for path in index.notes)
+
+    results = connector.search_vault("Deleted Secret")
+    assert results == []
+
+
+def test_save_note_rejects_folder_that_escapes_the_vault(tmp_path):
+    connector = VaultConnector(tmp_path)
+    try:
+        connector.save_note("pwned", "../../escaped", "Evil Note")
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+    assert not (tmp_path.parent.parent / "escaped").exists()
+
+
+def test_append_to_daily_note_ignores_trailing_whitespace_on_heading(tmp_path):
+    """Regression: a heading with trailing whitespace (valid, common
+    Markdown) must still be recognized, or every append opens a duplicate
+    section instead of adding to the existing one."""
+    connector = VaultConnector(tmp_path)
+    target_date = date(2026, 1, 20)
+    path = connector.get_daily_note(target_date)
+    path.write_text(path.read_text(encoding="utf-8") + "\n## Log \n", encoding="utf-8")
+
+    connector.append_to_daily_note("first", for_date=target_date)
+    connector.append_to_daily_note("second", for_date=target_date)
+
+    content = path.read_text(encoding="utf-8")
+    assert content.count("## Log") == 1
+    assert "- first" in content
+    assert "- second" in content
+
+
+def test_append_to_daily_note_normalizes_newlines_in_text_and_heading(tmp_path):
+    """Regression: a newline embedded in `text`/`heading` must not fabricate
+    extra Markdown structure (a fake heading or list item) in the note. A
+    newline-bearing custom heading is still allowed to become a distinct
+    (whitespace-collapsed) section — "Log\\nmore" normalizing to a real
+    "## Log more" heading is correct; what must NOT happen is a literal
+    newline surviving into a line, splitting one entry into two lines."""
+    connector = VaultConnector(tmp_path)
+    target_date = date(2026, 1, 21)
+
+    connector.append_to_daily_note("legit", for_date=target_date)
+    connector.append_to_daily_note("evil\n## Log\n- injected-first", for_date=target_date)
+    connector.append_to_daily_note("another", heading="Log\nmore", for_date=target_date)
+
+    path = connector.get_daily_note(target_date)
+    lines = path.read_text(encoding="utf-8").splitlines()
+
+    # Exactly one real "## Log" heading line — the injected text must not
+    # have created a second one.
+    assert sum(1 for line in lines if line.strip() == "## Log") == 1
+    # The injection is flattened into a single bullet under the real
+    # heading, not split into a separate heading + list item.
+    assert "- evil ## Log - injected-first" in lines
+    # The newline in the custom heading is collapsed to a space, producing
+    # one well-formed heading line — not two lines / a broken heading.
+    assert "## Log more" in lines
+    assert "- another" in lines
+
+
+def test_add_active_priority_rejects_bracket_and_newline_injection(tmp_path):
+    """Regression: `]` in project or a newline in text must not corrupt
+    ACTIVE-PRIORITIES.md's line format or fabricate phantom entries."""
+    connector = VaultConnector(tmp_path)
+    connector.add_active_priority("a]b", "ship it")
+    connector.add_active_priority("ok", "multi\nline\n- [x] sneaky")
+
+    priorities = connector.get_active_priorities()
+    assert len(priorities) == 2
+    assert all("]" not in p.project for p in priorities)
+    assert all("\n" not in p.text for p in priorities)
+    assert not any(p.project == "x" for p in priorities)
+
+
+def test_update_vault_index_works_on_a_fresh_vault_root(tmp_path):
+    """Regression: PUT-before-GET on a brand new vault root must not 500 —
+    update_vault_index() must create the parent directory itself."""
+    connector = VaultConnector(tmp_path / "does-not-exist-yet")
+    path = connector.update_vault_index("fresh content")
+    assert path.read_text(encoding="utf-8") == "fresh content"

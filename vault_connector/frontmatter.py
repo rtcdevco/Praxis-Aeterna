@@ -26,6 +26,7 @@ def write_note(path: Path, content: str, metadata: dict) -> None:
 def build_frontmatter(
     title: str,
     tags: list[str] | None = None,
+    *,
     status: str = "active",
     type: str = "note",
     project: str | None = None,
