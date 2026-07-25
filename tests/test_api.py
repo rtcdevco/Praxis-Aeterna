@@ -384,3 +384,84 @@ def test_health_score_repairs_after_declining_trend(client):
 
     audit_after = client.get("/api/audit/log").json()
     assert audit_after == {"entries": []}  # repair doesn't touch the version-audit log
+
+
+def test_save_note_route_accepts_status_project_type(client):
+    response = client.post(
+        "/api/vault/note",
+        json={
+            "content": "Body text.",
+            "folder": "04-knowledge",
+            "title": "Status Note",
+            "status": "archived",
+            "project": "acme",
+            "type": "job",
+        },
+    )
+    assert response.status_code == 200
+    path = response.json()["path"]
+
+    record = client.app.state.vault.scan_vault(force_rescan=True).notes[path]
+    assert record.status == "archived"
+    assert record.project == "acme"
+    assert record.type == "job"
+
+
+def test_append_daily_note_route_appends_without_duplicating_file(client):
+    first = client.post("/api/vault/daily/append", json={"text": "First entry"})
+    assert first.status_code == 200
+
+    second = client.post("/api/vault/daily/append", json={"text": "Second entry"})
+    assert second.status_code == 200
+
+    metrics = client.get("/api/metrics").json()
+    assert metrics["daily_notes"] == 1
+
+    content = client.app.state.vault.get_daily_note().read_text(encoding="utf-8")
+    assert "First entry" in content
+    assert "Second entry" in content
+
+
+def test_vault_index_route_get_creates_and_put_updates(client):
+    get_response = client.get("/api/vault/index")
+    assert get_response.status_code == 200
+    body = get_response.json()
+    assert "content" in body
+    assert "Profile" in body["content"] or "Vault Index" in body["content"]
+
+    put_response = client.put("/api/vault/index", json={"content": "new content"})
+    assert put_response.status_code == 200
+
+    get_again = client.get("/api/vault/index").json()
+    assert get_again["content"] == "new content"
+
+
+def test_active_priorities_routes_add_and_list(client):
+    r1 = client.post("/api/vault/priorities", json={"project": "acme", "text": "Ship the widget"})
+    assert r1.status_code == 200
+
+    r2 = client.post("/api/vault/priorities", json={"project": "globex", "text": "Fix the gadget"})
+    assert r2.status_code == 200
+
+    listing = client.get("/api/vault/priorities").json()
+    assert listing["priorities"] == [
+        {"project": "acme", "text": "Ship the widget"},
+        {"project": "globex", "text": "Fix the gadget"},
+    ]
+
+
+def test_folder_index_route_reflects_saved_notes(client):
+    client.post(
+        "/api/vault/note",
+        json={"content": "Body one.", "folder": "04-knowledge", "title": "Alpha Finding"},
+    )
+    client.post(
+        "/api/vault/note",
+        json={"content": "Body two.", "folder": "04-knowledge", "title": "Beta Finding"},
+    )
+
+    response = client.get("/api/vault/folder-index/04-knowledge")
+    assert response.status_code == 200
+    content = response.json()["content"]
+    assert "Alpha Finding" in content or "alpha-finding" in content
+    assert "Beta Finding" in content or "beta-finding" in content
