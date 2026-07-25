@@ -30,7 +30,9 @@ def _slugify(title: str) -> str:
 
 VAULT_INDEX_FILENAME = "VAULT-INDEX.md"
 ACTIVE_PRIORITIES_FILENAME = "ACTIVE-PRIORITIES.md"
-_VAULT_META_FILENAMES = frozenset({VAULT_INDEX_FILENAME, ACTIVE_PRIORITIES_FILENAME})
+# CLAUDE.md is the vault's boot-layer file (see vault/CLAUDE.md), not vault
+# content — same treatment as the two files above and as 05-templates.
+_VAULT_META_FILENAMES = frozenset({VAULT_INDEX_FILENAME, ACTIVE_PRIORITIES_FILENAME, "CLAUDE.md"})
 
 _VAULT_INDEX_DEFAULT = """# Vault Index
 
@@ -50,7 +52,8 @@ _VAULT_INDEX_DEFAULT = """# Vault Index
 - Frontmatter (title/created/tags/status/type/project) is required on every new note going forward.
 - Wikilinks resolve by filename stem, not frontmatter title.
 - Renames/moves must happen via the Obsidian app itself, not this API.
-- Daily notes are append-only; use append_to_daily_note() rather than editing 01-daily/ files directly.
+- Daily notes are append-only; use append_to_daily_note() rather than editing
+  01-daily/ files directly.
 """
 
 _ACTIVE_PRIORITIES_DEFAULT = "# Active Priorities\n"
@@ -154,7 +157,12 @@ class VaultConnector:
         frontmatter_extra: dict | None = None,
     ) -> Path:
         metadata = build_frontmatter(
-            title=title, tags=tags, status=status, type=type, project=project, extra=frontmatter_extra,
+            title=title,
+            tags=tags,
+            status=status,
+            type=type,
+            project=project,
+            extra=frontmatter_extra,
         )
         target = self.vault_root / folder / f"{_slugify(title)}.md"
         write_note(target, content, metadata)
@@ -260,7 +268,9 @@ class VaultConnector:
         for line in target.read_text(encoding="utf-8").splitlines():
             match = _PRIORITY_LINE_RE.match(line)
             if match:
-                priorities.append(Priority(project=match.group("project"), text=match.group("text")))
+                priorities.append(
+                    Priority(project=match.group("project"), text=match.group("text"))
+                )
         return priorities
 
     def add_active_priority(self, project: str, text: str) -> Path:

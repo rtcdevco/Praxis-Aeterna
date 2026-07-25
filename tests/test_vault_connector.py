@@ -314,3 +314,20 @@ def test_vault_index_and_priorities_excluded_from_scan_and_search(tmp_path):
     results = connector.search_vault("Index")
     assert all("VAULT-INDEX" not in r.path for r in results)
     assert all("ACTIVE-PRIORITIES" not in r.path for r in results)
+
+
+def test_vault_claude_md_excluded_from_scan_and_search(tmp_path):
+    """Regression: vault/CLAUDE.md (the boot-layer file) must not be treated
+    as a content note — it was initially only excluded implicitly by not
+    existing in test fixtures, and slipped into vault_nodes/search results
+    once a real vault/CLAUDE.md file existed on disk."""
+    (tmp_path / "CLAUDE.md").write_text("# Vault Boot Layer\n", encoding="utf-8")
+    connector = VaultConnector(tmp_path)
+    connector.save_note("Real body content.", "04-knowledge", "Real Note")
+
+    index = connector.scan_vault(force_rescan=True)
+    assert "CLAUDE.md" not in index.notes
+    assert index.node_count == 1
+
+    results = connector.search_vault("Boot Layer")
+    assert results == []
