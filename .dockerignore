@@ -9,6 +9,7 @@ __pycache__/
 tests/
 docs/
 skills_manifest.json
+food_concierge_data.db
 vault/00-inbox/*
 vault/01-daily/*
 vault/02-projects/*

@@ -1,0 +1,5 @@
+# Optional Food Concierge MCP deps — install with: pip install -r requirements-food.txt
+# Not in requirements.txt: the MCP server (food_concierge/server.py) is a separate
+# stdio process launched by Claude Desktop, never imported by the FastAPI app, so
+# the base install, Docker image, and CI stay clean. httpx is already in requirements.txt.
+mcp==2.0.0

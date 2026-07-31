@@ -37,6 +37,34 @@ ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
 FABLE5_MODEL = os.environ.get("FABLE5_MODEL", "claude-sonnet-5")
 
 
+# Food Concierge (see food_concierge/) — MCP server that runs as its own stdio
+# process launched by Claude Desktop, not part of the FastAPI app.
+FOOD_CONCIERGE_DB_PATH = Path(
+    os.environ.get("FOOD_CONCIERGE_DB_PATH", str(REPO_ROOT / "food_concierge_data.db"))
+)
+
+# Same deferred-validation pattern as ANTHROPIC_API_KEY below: read at import,
+# raised only at the point of use (search_restaurants); every other concierge
+# tool works without it.
+GOOGLE_PLACES_KEY = os.environ.get("GOOGLE_PLACES_KEY")
+
+
+def require_google_places_key() -> str:
+    """Raise a clear, actionable error if GOOGLE_PLACES_KEY isn't set.
+
+    Call this from whichever code path first actually needs the Google Places
+    API, rather than assuming GOOGLE_PLACES_KEY is present.
+    """
+    if not GOOGLE_PLACES_KEY:
+        raise RuntimeError(
+            "GOOGLE_PLACES_KEY is not set. Copy .env.example to .env and fill "
+            "it in, or export GOOGLE_PLACES_KEY in your environment (Claude "
+            "Desktop users: set it in the server's \"env\" block in "
+            "claude_desktop_config.json)."
+        )
+    return GOOGLE_PLACES_KEY
+
+
 def require_anthropic_api_key() -> str:
     """Raise a clear, actionable error if ANTHROPIC_API_KEY isn't set.
 
